@@ -1,13 +1,13 @@
 import {
   BadRequestException, Body, ConflictException, Controller, Get, Injectable, Module,
-  NotFoundException, Param, Post, Req, Res, UnauthorizedException,
+  Post, Req, Res, UnauthorizedException,
   ForbiddenException, SetMetadata, createParamDecorator, UseGuards,
   type CanActivate, type ExecutionContext,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
-import type { Role, SupplierAccount, User } from '../contracts';
+import type { Role, User } from '../contracts';
 import { Storage, StorageModule } from './storage';
 
 const cookieName = 'tender_session';
@@ -64,16 +64,7 @@ export class AuthService {
       ...state.added.map(account => [account.id, account.name] as const)]);
   }
 
-  private listFrom(state: AccountState): SupplierAccount[] {
-    return [...Array.from(this.accounts.values(), account => account.user).filter(user => user.role === 'supplier'), ...state.added]
-      .map(({ id, name }) => ({ id, name, disabled: state.disabled.includes(id) }));
-  }
-
-  async list() {
-    return this.listFrom(await this.readAccounts());
-  }
-
-  async add(input: unknown) {
+  async registerSupplier(input: unknown) {
     const body = input as { login?: unknown; name?: unknown; password?: unknown } | undefined;
     const id = typeof body?.login === 'string' ? body.login.trim().toLowerCase() : '';
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
@@ -91,24 +82,8 @@ export class AuthService {
         throw new ConflictException('Этот логин уже используется.');
       }
       const next = { ...state, added: [...state.added, { id, name, salt: salt.toString('hex'), hash: hash.toString('hex') }] };
-      return { state: next, result: this.listFrom(next) };
+      return { state: next, result: { ok: true } };
     });
-  }
-
-  async setEnabled(id: string, enabled: boolean) {
-    const accounts = await this.storage.update('accounts', accountsFile, initialAccounts, state => {
-      if (!this.listFrom(state).some(account => account.id === id)) throw new NotFoundException('Поставщик не найден.');
-      const disabled = state.disabled.filter(account => account !== id);
-      if (!enabled) disabled.push(id);
-      const next = { ...state, disabled };
-      return { state: next, result: this.listFrom(next) };
-    });
-    if (!enabled) {
-      for (const [key, session] of this.sessions) {
-        if (session.user.id === id) this.sessions.delete(key);
-      }
-    }
-    return accounts;
   }
 
   async authenticate(input: unknown): Promise<User> {
@@ -204,22 +179,9 @@ class AuthController {
     return user;
   }
 
-  @Get('suppliers')
-  @RequireRole('buyer')
-  @UseGuards(SessionGuard)
-  suppliers() { return this.auth.list(); }
-
-  @Post('suppliers')
-  @RequireRole('buyer')
-  @UseGuards(SessionGuard)
-  createSupplier(@Body() input: unknown) { return this.auth.add(input); }
-
-  @Post('suppliers/:id/access')
-  @RequireRole('buyer')
-  @UseGuards(SessionGuard)
-  supplierAccess(@Param('id') id: string, @Body() input: { enabled?: unknown } | undefined) {
-    if (typeof input?.enabled !== 'boolean') throw new BadRequestException('Укажите состояние доступа.');
-    return this.auth.setEnabled(id, input.enabled);
+  @Post('register')
+  register(@Body() input: unknown) {
+    return this.auth.registerSupplier(input);
   }
 }
 

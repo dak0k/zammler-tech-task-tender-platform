@@ -1,6 +1,5 @@
 export type Role = 'buyer' | 'supplier';
 export type User = { id: string; name: string; role: Role };
-export type SupplierAccount = Pick<User, 'id' | 'name'> & { disabled: boolean };
 export type OfferDetails = { price: number; days: number; comment: string };
 export type TenderStatus = 'Черновик' | 'Приём предложений' | 'Рассмотрение' | 'Не состоялся' | 'Завершён' | 'Отменён';
 export type TenderBase = {

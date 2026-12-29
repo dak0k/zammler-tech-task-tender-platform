@@ -1,15 +1,16 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { SupplierAccount, TenderView, User } from './contracts';
+import type { TenderView, User } from './contracts';
 import { api, ApiError } from './frontend/api';
-import { DraftForm, LoginForm, SupplierAccounts, TenderDetail, TenderList } from './frontend/screens';
+import { DraftForm, LoginForm, SupplierRegistration, TenderDetail, TenderList } from './frontend/screens';
 
 function App() {
   const [user, setUser] = useState<User | null>();
   const [list, setList] = useState<TenderView[]>([]);
   const [current, setCurrent] = useState<TenderView>();
   const [editing, setEditing] = useState(false);
-  const [accounts, setAccounts] = useState<SupplierAccount[]>();
+  const [registering, setRegistering] = useState(false);
+  const [registeredLogin, setRegisteredLogin] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -24,7 +25,6 @@ function App() {
         setUser(null);
         setCurrent(undefined);
         setEditing(false);
-        setAccounts(undefined);
       }
       setError(failure instanceof Error ? failure.message : 'Не удалось выполнить действие.');
       return false;
@@ -82,23 +82,23 @@ function App() {
   if (user === undefined) {
     content = <p>Загрузка кабинета…</p>;
   } else if (!user) {
-    content = <LoginForm busy={busy} onSubmit={submit(async input => {
+    content = registering ? <SupplierRegistration busy={busy} onBack={() => {
+      setError('');
+      setRegistering(false);
+    }} onSubmit={submit(async input => {
+      await api('register', input);
+      setRegisteredLogin(String(input.login).trim().toLowerCase());
+      setRegistering(false);
+    })} /> : <LoginForm busy={busy} registeredLogin={registeredLogin} onRegister={() => {
+      setError('');
+      setRegisteredLogin(undefined);
+      setRegistering(true);
+    }} onSubmit={submit(async input => {
       const account = await api<User>('login', input);
       setList(await api<TenderView[]>('tenders'));
       setUser(account);
+      setRegisteredLogin(undefined);
     })} />;
-  } else if (accounts) {
-    content = <SupplierAccounts accounts={accounts} busy={busy} onBack={() => setAccounts(undefined)}
-      onCreate={event => {
-        const form = event.currentTarget;
-        submit(async input => {
-          setAccounts(await api<SupplierAccount[]>('suppliers', input));
-          form.reset();
-        })(event);
-      }}
-      onAccess={(id, enabled) => void run(async () => {
-        setAccounts(await api<SupplierAccount[]>('suppliers/' + id + '/access', { enabled }));
-      })} />;
   } else if (editing) {
     content = <DraftForm current={current} busy={busy} onCancel={() => setEditing(false)}
       onSubmit={submit(async input => {
@@ -106,11 +106,8 @@ function App() {
         setEditing(false);
       })} />;
   } else if (!current) {
-    content = <>{user.role === 'buyer' && action('Учётные записи поставщиков', async () => {
-      setAccounts(await api<SupplierAccount[]>('suppliers'));
-    }, true)}
-      <TenderList user={user} list={list} busy={busy} onCreate={() => setEditing(true)}
-        onOpen={id => void run(async () => setCurrent(await api<TenderView>('tenders/' + id)))} /></>;
+    content = <TenderList user={user} list={list} busy={busy} onCreate={() => setEditing(true)}
+      onOpen={id => void run(async () => setCurrent(await api<TenderView>('tenders/' + id)))} />;
   } else {
     const path = 'tenders/' + current.id;
     content = <TenderDetail tender={current} busy={busy} onEdit={() => setEditing(true)}
@@ -130,7 +127,6 @@ function App() {
       setList([]);
       setCurrent(undefined);
       setEditing(false);
-      setAccounts(undefined);
     }, true)}</>}</div></header><main aria-busy={busy}>{alert}{content}</main></>;
 }
 

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import type { SupplierAccount, SupplierTender, TenderView, User } from '../contracts';
+import type { SupplierTender, TenderView, User } from '../contracts';
 
 const money = new Intl.NumberFormat('ru-KZ', { style: 'currency', currency: 'KZT' });
 const date = new Intl.DateTimeFormat('ru-KZ', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Almaty' });
@@ -8,13 +8,17 @@ type FormHandler = (event: FormEvent<HTMLFormElement>) => void;
 export type FormValues = Record<string, FormDataEntryValue>;
 export type TenderCommand = 'publish' | 'advance' | 'award' | 'cancel' | 'offers' | 'offers/edit' | 'offers/withdraw';
 
-export function LoginForm({ busy, onSubmit }: { busy: boolean; onSubmit: FormHandler }) {
+export function LoginForm({ busy, onSubmit, onRegister, registeredLogin }: {
+  busy: boolean; onSubmit: FormHandler; onRegister: () => void; registeredLogin?: string;
+}) {
   return <section className="login"><h1>Вход в кабинет</h1>
+      {registeredLogin && <p role="status">Аккаунт создан. Войдите с выбранным паролем.</p>}
       <form onSubmit={onSubmit}>
-        <label>Логин<input name="login" autoComplete="username" required /></label>
+        <label>Логин<input name="login" autoComplete="username" required defaultValue={registeredLogin} /></label>
         <label>Пароль<input name="password" type="password" autoComplete="current-password" required /></label>
         <button disabled={busy}>Войти</button>
       </form>
+      <p><button className="secondary" disabled={busy} onClick={onRegister}>Зарегистрироваться как поставщик</button></p>
     </section>;
 }
 
@@ -57,30 +61,18 @@ export function TenderList({ user, list, busy, onCreate, onOpen }: {
       </section>) : <p>Тендеров пока нет.</p>}</>;
 }
 
-export function SupplierAccounts({ accounts, busy, onBack, onCreate, onAccess }: {
-  accounts: SupplierAccount[]; busy: boolean; onBack: () => void; onCreate: FormHandler;
-  onAccess: (id: string, enabled: boolean) => void;
+export function SupplierRegistration({ busy, onBack, onSubmit }: {
+  busy: boolean; onBack: () => void; onSubmit: FormHandler;
 }) {
-  return <><h1>Учётные записи поставщиков</h1>
-    <button className="secondary" disabled={busy} onClick={onBack}>К списку тендеров</button>
-    <section><h2>Поставщики</h2>
-      <div className="scroll" tabIndex={0} aria-label="Таблица поставщиков"><table>
-        <thead><tr><th>Поставщик</th><th>Логин</th><th>Доступ</th><th>Действие</th></tr></thead>
-        <tbody>{accounts.map(account => <tr key={account.id}>
-          <th scope="row">{account.name}</th><td>{account.id}</td><td>{account.disabled ? 'Отключён' : 'Активен'}</td>
-          <td><button className="secondary" disabled={busy} onClick={() => onAccess(account.id, account.disabled)}>
-            {account.disabled ? 'Включить доступ' : 'Отключить доступ'}
-          </button></td>
-        </tr>)}</tbody>
-      </table></div>
-    </section>
-    <section><h2>Добавить поставщика</h2><form onSubmit={onCreate}>
+  return <section className="login"><h1>Регистрация поставщика</h1>
+    <form onSubmit={onSubmit}>
       <label>Название компании<input name="name" required maxLength={140} /></label>
-      <label>Логин<input name="login" required minLength={3} maxLength={40} autoComplete="off" /></label>
+      <label>Логин<input name="login" required minLength={3} maxLength={40} autoComplete="username"
+        pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,39}" /></label>
       <label>Пароль от 12 символов<input name="password" type="password" required minLength={12} maxLength={256} autoComplete="new-password" /></label>
-      <button disabled={busy}>Создать аккаунт</button>
-    </form></section>
-  </>;
+      <div className="actions"><button disabled={busy}>Создать аккаунт</button>
+        <button type="button" className="secondary" disabled={busy} onClick={onBack}>Ко входу</button></div>
+    </form></section>;
 }
 
 function OfferForm({ offer, busy, onSubmit, label }: {

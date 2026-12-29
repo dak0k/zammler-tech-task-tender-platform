@@ -78,6 +78,12 @@ test('PostgreSQL сохраняет правки заявок и результ�
 
   try {
     await start();
+    const registration = { login: 'registration-test', password: 'Registration-2027', name: 'Тестовый поставщик', role: 'buyer' };
+    assert.equal((await request('register', undefined, registration)).status, 201);
+    assert.equal((await request('register', undefined, registration)).status, 409);
+    const registered = await login(registration.login, registration.password);
+    assert.equal((await (await request('me', registered)).json()).role, 'supplier');
+    assert.equal((await request('tenders', registered, {})).status, 403);
     const buyer = await login('buyer', 'Buyer-demo-2027');
     const created = await request('tenders', buyer, {
       title: 'Поставка бумаги', description: 'Бумага A4', quantity: '100 упаковок',
@@ -103,6 +109,7 @@ test('PostgreSQL сохраняет правки заявок и результ�
     assert.equal((await request(path + '/award', buyer, { supplier: 'alma', reason: 'Срок поставки' })).status, 201);
     await stop();
     await start();
+    await login(registration.login, registration.password);
     const next = await login('alma', 'Alma-demo-2027');
     const result = await (await request(path, next)).json();
     assert.equal(result.offer.status, 'Победило');
