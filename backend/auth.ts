@@ -1,12 +1,14 @@
 import {
-  Body, Controller, Get, Injectable, Module, Post, Req, Res, UnauthorizedException,
+  BadRequestException, Body, ConflictException, Controller, Get, Injectable, Module,
+  NotFoundException, Param, Post, Req, Res, UnauthorizedException,
   ForbiddenException, SetMetadata, createParamDecorator, UseGuards,
   type CanActivate, type ExecutionContext,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
-import type { Role, User } from '../contracts';
+import type { Role, SupplierAccount, User } from '../contracts';
+import { Storage, StorageModule } from './storage';
 
 const cookieName = 'tender_session';
 const sessionAge = 8 * 60 * 60 * 1000;
@@ -16,6 +18,10 @@ export const RequireRole = (role: Role) => SetMetadata(requiredRole, role);
 
 type SessionRequest = Request & { user?: User };
 type Credentials = { salt: Buffer; hash: Buffer };
+type StoredAccount = { id: string; name: string; salt: string; hash: string };
+type AccountState = { added: StoredAccount[]; disabled: string[] };
+const accountsFile = process.env.TENDER_ACCOUNTS_FILE ?? (process.env.TENDER_DATA_FILE ?? 'tenders.local.json') + '.accounts.json';
+const initialAccounts: AccountState = { added: [], disabled: [] };
 
 function credentials(password: string): Credentials {
   const salt = randomBytes(16);
@@ -38,7 +44,7 @@ export class AuthService {
   private readonly sessions = new Map<string, { user: User; expires: number }>();
   private readonly unknownAccount = credentials(randomBytes(32).toString('hex'));
 
-  constructor() {
+  constructor(private readonly storage: Storage) {
     this.addAccount('buyer', 'Закупщик', 'buyer', process.env.TENDER_BUYER_PASSWORD ?? 'Buyer-demo-2027');
     this.addAccount('alma', 'ТОО «Алма Бумага»', 'supplier', process.env.TENDER_ALMA_PASSWORD ?? 'Alma-demo-2027');
     this.addAccount('office', 'ТОО «Офис Снаб»', 'supplier', process.env.TENDER_OFFICE_PASSWORD ?? 'Office-demo-2027');
@@ -48,8 +54,61 @@ export class AuthService {
     this.accounts.set(id, { user: { id, name, role }, credentials: credentials(password) });
   }
 
-  displayName(id: string) {
-    return this.accounts.get(id)?.user.name ?? id;
+  private readAccounts() {
+    return this.storage.read('accounts', accountsFile, initialAccounts);
+  }
+
+  async names() {
+    const state = await this.readAccounts();
+    return new Map([...Array.from(this.accounts, ([id, account]) => [id, account.user.name] as const),
+      ...state.added.map(account => [account.id, account.name] as const)]);
+  }
+
+  private listFrom(state: AccountState): SupplierAccount[] {
+    return [...Array.from(this.accounts.values(), account => account.user).filter(user => user.role === 'supplier'), ...state.added]
+      .map(({ id, name }) => ({ id, name, disabled: state.disabled.includes(id) }));
+  }
+
+  async list() {
+    return this.listFrom(await this.readAccounts());
+  }
+
+  async add(input: unknown) {
+    const body = input as { login?: unknown; name?: unknown; password?: unknown } | undefined;
+    const id = typeof body?.login === 'string' ? body.login.trim().toLowerCase() : '';
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    const password = body?.password;
+    if (!/^[a-z0-9][a-z0-9._-]{2,39}$/.test(id) || !name || name.length > 140 ||
+        typeof password !== 'string' || password.length < 12 || password.length > 256) {
+      throw new BadRequestException('Проверьте название, латинский логин и пароль от 12 символов.');
+    }
+    const salt = randomBytes(16);
+    const hash = await new Promise<Buffer>((resolve, reject) => {
+      scrypt(password, salt, 64, (error, key) => error ? reject(error) : resolve(key));
+    });
+    return this.storage.update('accounts', accountsFile, initialAccounts, state => {
+      if (this.accounts.has(id) || state.added.some(account => account.id === id)) {
+        throw new ConflictException('Этот логин уже используется.');
+      }
+      const next = { ...state, added: [...state.added, { id, name, salt: salt.toString('hex'), hash: hash.toString('hex') }] };
+      return { state: next, result: this.listFrom(next) };
+    });
+  }
+
+  async setEnabled(id: string, enabled: boolean) {
+    const accounts = await this.storage.update('accounts', accountsFile, initialAccounts, state => {
+      if (!this.listFrom(state).some(account => account.id === id)) throw new NotFoundException('Поставщик не найден.');
+      const disabled = state.disabled.filter(account => account !== id);
+      if (!enabled) disabled.push(id);
+      const next = { ...state, disabled };
+      return { state: next, result: this.listFrom(next) };
+    });
+    if (!enabled) {
+      for (const [key, session] of this.sessions) {
+        if (session.user.id === id) this.sessions.delete(key);
+      }
+    }
+    return accounts;
   }
 
   async authenticate(input: unknown): Promise<User> {
@@ -58,13 +117,19 @@ export class AuthService {
       typeof body.password !== 'string' || body.password.length > 256) {
       throw new UnauthorizedException('Неверный логин или пароль.');
     }
-    const account = this.accounts.get(body.login.trim());
+    const id = body.login.trim().toLowerCase();
+    const state = await this.readAccounts();
+    const stored = state.added.find(account => account.id === id);
+    const account = stored ? {
+      user: { id, name: stored.name, role: 'supplier' as const },
+      credentials: { salt: Buffer.from(stored.salt, 'hex'), hash: Buffer.from(stored.hash, 'hex') },
+    } : this.accounts.get(id);
     const { salt, hash } = account?.credentials ?? this.unknownAccount;
     const password = body.password;
     const actual = await new Promise<Buffer>((resolve, reject) => {
       scrypt(password, salt, 64, (error, key) => error ? reject(error) : resolve(key));
     });
-    if (!timingSafeEqual(hash, actual) || !account) {
+    if (!timingSafeEqual(hash, actual) || !account || state.disabled.includes(id)) {
       throw new UnauthorizedException('Неверный логин или пароль.');
     }
     return account.user;
@@ -84,11 +149,15 @@ export class AuthService {
     if (key) this.sessions.delete(key);
   }
 
-  getUser(key?: string): User {
+  async getUser(key?: string): Promise<User> {
     const session = key ? this.sessions.get(key) : undefined;
     if (!session || session.expires <= Date.now()) {
       this.revoke(key);
       throw new UnauthorizedException('Войдите в кабинет.');
+    }
+    if (session.user.role === 'supplier' && (await this.readAccounts()).disabled.includes(session.user.id)) {
+      this.revoke(key);
+      throw new UnauthorizedException('Учётная запись отключена.');
     }
     return session.user;
   }
@@ -98,9 +167,9 @@ export class AuthService {
 export class SessionGuard implements CanActivate {
   constructor(private readonly auth: AuthService, private readonly reflector: Reflector) {}
 
-  canActivate(context: ExecutionContext) {
+  async canActivate(context: ExecutionContext) {
     const request = context.switchToHttp().getRequest<SessionRequest>();
-    const user = this.auth.getUser(sessionToken(request));
+    const user = await this.auth.getUser(sessionToken(request));
     const role = this.reflector.getAllAndOverride<Role>(requiredRole, [context.getHandler(), context.getClass()]);
     if (role && user.role !== role) throw new ForbiddenException('Действие недоступно для вашей роли.');
     request.user = user;
@@ -134,7 +203,25 @@ class AuthController {
   me(@CurrentUser() user: User) {
     return user;
   }
+
+  @Get('suppliers')
+  @RequireRole('buyer')
+  @UseGuards(SessionGuard)
+  suppliers() { return this.auth.list(); }
+
+  @Post('suppliers')
+  @RequireRole('buyer')
+  @UseGuards(SessionGuard)
+  createSupplier(@Body() input: unknown) { return this.auth.add(input); }
+
+  @Post('suppliers/:id/access')
+  @RequireRole('buyer')
+  @UseGuards(SessionGuard)
+  supplierAccess(@Param('id') id: string, @Body() input: { enabled?: unknown } | undefined) {
+    if (typeof input?.enabled !== 'boolean') throw new BadRequestException('Укажите состояние доступа.');
+    return this.auth.setEnabled(id, input.enabled);
+  }
 }
 
-@Module({ controllers: [AuthController], providers: [AuthService, SessionGuard], exports: [AuthService, SessionGuard] })
+@Module({ imports: [StorageModule], controllers: [AuthController], providers: [AuthService, SessionGuard], exports: [AuthService, SessionGuard] })
 export class AuthModule {}

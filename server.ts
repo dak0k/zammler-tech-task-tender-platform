@@ -21,6 +21,7 @@ class AppModule {}
 
 async function start() {
   const app = await NestFactory.create(AppModule);
+  app.enableShutdownHooks();
   app.use((request: Request, response: Response, next: () => void) => {
     response.setHeader('Cache-Control', 'no-store');
     if (request.method === 'POST' && !request.is('application/json')) {

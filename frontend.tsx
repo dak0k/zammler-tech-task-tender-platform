@@ -1,14 +1,15 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { TenderView, User } from './contracts';
+import type { SupplierAccount, TenderView, User } from './contracts';
 import { api, ApiError } from './frontend/api';
-import { DraftForm, LoginForm, TenderDetail, TenderList } from './frontend/screens';
+import { DraftForm, LoginForm, SupplierAccounts, TenderDetail, TenderList } from './frontend/screens';
 
 function App() {
   const [user, setUser] = useState<User | null>();
   const [list, setList] = useState<TenderView[]>([]);
   const [current, setCurrent] = useState<TenderView>();
   const [editing, setEditing] = useState(false);
+  const [accounts, setAccounts] = useState<SupplierAccount[]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -17,13 +18,16 @@ function App() {
     setBusy(true);
     try {
       await action();
+      return true;
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
         setUser(null);
         setCurrent(undefined);
         setEditing(false);
+        setAccounts(undefined);
       }
       setError(failure instanceof Error ? failure.message : 'Не удалось выполнить действие.');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -41,6 +45,24 @@ function App() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (user?.role !== 'supplier' || current) return;
+    let active = true;
+    async function refresh() {
+      try {
+        const tenders = await api<TenderView[]>('tenders');
+        if (active) setList(tenders);
+      } catch {
+        // Interactive requests still report connection and session failures.
+      }
+    }
+    const timer = window.setInterval(() => void refresh(), 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [user, current]);
 
   function submit(action: (values: Record<string, FormDataEntryValue>) => Promise<void>) {
     return (event: FormEvent<HTMLFormElement>) => {
@@ -65,6 +87,18 @@ function App() {
       setList(await api<TenderView[]>('tenders'));
       setUser(account);
     })} />;
+  } else if (accounts) {
+    content = <SupplierAccounts accounts={accounts} busy={busy} onBack={() => setAccounts(undefined)}
+      onCreate={event => {
+        const form = event.currentTarget;
+        submit(async input => {
+          setAccounts(await api<SupplierAccount[]>('suppliers', input));
+          form.reset();
+        })(event);
+      }}
+      onAccess={(id, enabled) => void run(async () => {
+        setAccounts(await api<SupplierAccount[]>('suppliers/' + id + '/access', { enabled }));
+      })} />;
   } else if (editing) {
     content = <DraftForm current={current} busy={busy} onCancel={() => setEditing(false)}
       onSubmit={submit(async input => {
@@ -72,8 +106,11 @@ function App() {
         setEditing(false);
       })} />;
   } else if (!current) {
-    content = <TenderList user={user} list={list} busy={busy} onCreate={() => setEditing(true)}
-      onOpen={id => void run(async () => setCurrent(await api<TenderView>('tenders/' + id)))} />;
+    content = <>{user.role === 'buyer' && action('Учётные записи поставщиков', async () => {
+      setAccounts(await api<SupplierAccount[]>('suppliers'));
+    }, true)}
+      <TenderList user={user} list={list} busy={busy} onCreate={() => setEditing(true)}
+        onOpen={id => void run(async () => setCurrent(await api<TenderView>('tenders/' + id)))} /></>;
   } else {
     const path = 'tenders/' + current.id;
     content = <TenderDetail tender={current} busy={busy} onEdit={() => setEditing(true)}
@@ -82,7 +119,7 @@ function App() {
         setCurrent(undefined);
       })}
       onRefresh={() => void run(async () => setCurrent(await api<TenderView>(path)))}
-      onCommand={(command, input = {}) => void run(async () => {
+      onCommand={(command, input = {}) => run(async () => {
         setCurrent(await api<TenderView>(path + '/' + command, input));
       })} />;
   }
@@ -93,6 +130,7 @@ function App() {
       setList([]);
       setCurrent(undefined);
       setEditing(false);
+      setAccounts(undefined);
     }, true)}</>}</div></header><main aria-busy={busy}>{alert}{content}</main></>;
 }
 

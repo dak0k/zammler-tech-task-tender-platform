@@ -1,5 +1,7 @@
 tenders.local.json
 tenders.local.json.tmp
+tenders.local.json.accounts.json
+tenders.local.json.accounts.json.tmp
 node_modules/
 dist/
 .delivery-check/
